@@ -508,10 +508,18 @@ async function processRequest(
 			break;
 
 		case 'PING_WALLET':
-			fetch(`http://localhost:${apiCredentials.port}/ping`)
-				.then((res) => res.json())
-				.then((_res) => sendResponse({ data: true }))
-				.catch((_err) => sendResponse({ data: false }));
+			// Health check through a protected, read-only RPC call, so it passes only when the
+			// wallet is reachable and accepts this extension's credentials (origin + signed
+			// token). Plain /ping reported failure against working wallets, and mw_get_wallets
+			// does not prove the credentials are valid.
+			fetchData('getaddress')
+				.then(async (res) => {
+					if (!res.ok) return false;
+					const body = await res.json();
+					return !body?.error && typeof body?.result?.address === 'string';
+				})
+				.catch(() => false)
+				.then((ok) => sendResponse({ data: ok }));
 			break;
 
 		case 'REQUEST_ACCESS': {
