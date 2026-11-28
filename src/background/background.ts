@@ -49,7 +49,13 @@ import {
 	normalizeOrigin,
 	truncateToDecimals,
 } from '../app/utils/utils';
-import { getPermissions, hasPermission, permissionMiddleware } from '../app/utils/permission';
+import {
+	getPermissions,
+	hasPermission,
+	permissionMiddleware,
+	permissionStoreKeyFor,
+	PRIVATE_PERMISSIONS_STORAGE_KEY,
+} from '../app/utils/permission';
 import { RequestResponse } from '../types';
 
 const POPUP_HEIGHT = 630;
@@ -140,6 +146,18 @@ function getServiceEntriesError(value: unknown): string | null {
 	}
 
 	return null;
+}
+
+// Amounts from dApps must be a plain decimal number before an approval popup opens. An
+// object or other junk used to reach the approval screen and crash it (DecimalError).
+function isValidAmount(value: unknown, { allowZero = false } = {}): boolean {
+	if (typeof value === 'number') {
+		return Number.isFinite(value) && (allowZero ? value >= 0 : value > 0);
+	}
+	if (typeof value !== 'string') return false;
+	const text = value.trim();
+	if (!/^\d+(\.\d+)?$/.test(text)) return false;
+	return allowZero || Number(text) > 0;
 }
 
 async function getSpendBlockReason(): Promise<string | null> {
@@ -333,6 +351,7 @@ async function recoverApiCredentials(): Promise<void> {
 }
 
 chrome.runtime.onStartup.addListener(() => {
+	chrome.storage.local.remove(PRIVATE_PERMISSIONS_STORAGE_KEY);
 	chrome.storage.local.remove('userData', () => {
 		console.log('State cleared on browser startup');
 	});
@@ -342,6 +361,7 @@ chrome.runtime.onStartup.addListener(() => {
 // session (password and wallet credentials) survived them and the extension opened
 // unlocked. Clear it here too, so the wallet always asks for the password again.
 chrome.runtime.onInstalled.addListener(() => {
+	chrome.storage.local.remove(PRIVATE_PERMISSIONS_STORAGE_KEY);
 	chrome.storage.local.remove('userData', () => {
 		console.log('State cleared on install or update');
 	});
@@ -391,6 +411,13 @@ const accessReqFinalizers: Record<string, (data: RequestResponse) => void> = {};
 // answer and the request does not stay queued. Requests already confirmed (in flight)
 // are left to finish and report their real result.
 chrome.windows.onRemoved.addListener((windowId) => {
+	// The private browsing session ends with its last window; its grants end with it.
+	chrome.windows.getAll().then((windows) => {
+		if (!windows.some((w) => w.incognito)) {
+			chrome.storage.local.remove(PRIVATE_PERMISSIONS_STORAGE_KEY);
+		}
+	});
+
 	const popupIndex = allPopupIds.indexOf(windowId);
 	if (popupIndex !== -1) allPopupIds.splice(popupIndex, 1);
 
@@ -454,7 +481,8 @@ async function requestAccess(
 	const wallet = await getWalletData();
 	const { address } = wallet;
 
-	const existing = await getPermissions(origin, address);
+	const permissionStoreKey = permissionStoreKeyFor(sender);
+	const existing = await getPermissions(origin, address, permissionStoreKey);
 	const alreadyApproved = cleanPermissions.every((permission) =>
 		existing.includes(permission.type),
 	);
@@ -488,6 +516,7 @@ async function requestAccess(
 					permissions: cleanPermissions,
 					boundWalletKey,
 					boundAddress: address,
+					permissionStoreKey,
 				});
 			})
 			.catch((error) => {
@@ -626,8 +655,9 @@ async function processRequest(
 
 			const address = req.boundAddress;
 
-			const stored = await chrome.storage.local.get('permissions');
-			const map = stored.permissions || {};
+			const storeKey = req.permissionStoreKey;
+			const stored = await chrome.storage.local.get(storeKey);
+			const map = stored[storeKey] || {};
 			const origin = normalizeOrigin(req.origin);
 			const newPermissions = req.permissions || [];
 
@@ -646,7 +676,7 @@ async function processRequest(
 
 			map[origin][address] = merged;
 
-			await chrome.storage.local.set({ permissions: map });
+			await chrome.storage.local.set({ [storeKey]: map });
 
 			finalize({ success: true });
 			sendResponse({ success: true });
@@ -664,7 +694,9 @@ async function processRequest(
 				const addressResponse = await fetchData('getaddress');
 				const addressParsed = await addressResponse.json();
 				const address = addressParsed?.result?.address;
-				const permissions = address ? await getPermissions(origin, address) : [];
+				const permissions = address
+					? await getPermissions(origin, address, permissionStoreKeyFor(sender))
+					: [];
 
 				sendResponse({
 					data: permissions,
@@ -720,7 +752,11 @@ async function processRequest(
 				const origin = normalizeOrigin(sender.origin || new URL(sender.url!).origin);
 
 				const data = await getWalletData();
-				const perms = await getPermissions(origin, data.address);
+				const perms = await getPermissions(
+					origin,
+					data.address,
+					permissionStoreKeyFor(sender),
+				);
 
 				if (isFromExtensionFrontend) {
 					return sendResponse({ data });
@@ -798,7 +834,10 @@ async function processRequest(
 					throw new Error('One or both assets not found');
 				}
 
-				if (!request.destinationAssetAmount || !request.currentAssetAmount) {
+				if (
+					!isValidAmount(request.destinationAssetAmount) ||
+					!isValidAmount(request.currentAssetAmount)
+				) {
 					throw new Error('Invalid asset amounts');
 				}
 
@@ -844,8 +883,18 @@ async function processRequest(
 					? [{ address: request.destination, amount: request.amount }]
 					: request.destinations;
 
-				if (!Array.isArray(destinations) || destinations.length === 0) {
+				if (
+					!Array.isArray(destinations) ||
+					destinations.length === 0 ||
+					destinations.some(
+						(dest) => !dest || typeof dest.address !== 'string' || !dest.address.trim(),
+					)
+				) {
 					throw new Error('Invalid destination(s)');
+				}
+
+				if (destinations.some((dest) => !isValidAmount(dest.amount))) {
+					throw new Error('Invalid amount(s)');
 				}
 
 				const wrongDecimalPoint = destinations.some((dest) => {
@@ -1361,6 +1410,19 @@ async function processRequest(
 			break;
 		}
 		case 'BURN_ASSET':
+			if (!isValidAmount(request.burnAmount)) {
+				return sendResponse({ error: 'burnAmount must be a positive decimal number' });
+			}
+
+			if (
+				request.nativeAmount !== undefined &&
+				!isValidAmount(request.nativeAmount, { allowZero: true })
+			) {
+				return sendResponse({
+					error: 'nativeAmount must be a string, a finite number, or undefined',
+				});
+			}
+
 			if (
 				request.nativeAmount !== undefined &&
 				typeof request.nativeAmount !== 'string' &&

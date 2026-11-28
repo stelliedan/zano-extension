@@ -299,6 +299,7 @@ export interface AccessRequestType {
 	permissions?: { type: PermissionType }[];
 	boundWalletKey: string | null;
 	boundAddress: string;
+	permissionStoreKey: 'permissions' | 'privatePermissions';
 }
 
 export interface TransferDataType {
