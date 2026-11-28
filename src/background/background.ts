@@ -154,6 +154,10 @@ async function getSpendBlockReason(): Promise<string | null> {
 }
 
 const allPopupIds: number[] = [];
+
+// Requests the user has already confirmed and that are now executing. Closing their
+// popup must not report a denial, because the wallet call may still go through.
+const inFlightRequestIds = new Set<string>();
 class PopupRequestsMethods {
 	static async onRequestCreate(
 		requestType: SavedRequestType,
@@ -213,6 +217,7 @@ class PopupRequestsMethods {
 		function finalize(data: unknown) {
 			if (req.finalizer) req.finalizer(data);
 			delete savedRequests[requestType][reqId];
+			inFlightRequestIds.delete(reqId);
 			if (req.windowId) chrome.windows.remove(req.windowId);
 		}
 
@@ -221,6 +226,7 @@ class PopupRequestsMethods {
 				finalize({ error: 'Request denied by user' });
 				sendResponse({ data: true });
 			} else {
+				inFlightRequestIds.add(reqId);
 				try {
 					// Refresh the cached wallet key from the companion before comparing it.
 					await resolveActiveWallet();
@@ -332,6 +338,16 @@ chrome.runtime.onStartup.addListener(() => {
 	});
 });
 
+// Install, update and Firefox temporary-add-on reloads do not fire onStartup, so the saved
+// session (password and wallet credentials) survived them and the extension opened
+// unlocked. Clear it here too, so the wallet always asks for the password again.
+chrome.runtime.onInstalled.addListener(() => {
+	chrome.storage.local.remove('userData', () => {
+		console.log('State cleared on install or update');
+	});
+	apiCredentials = { ...defaultCredentials };
+});
+
 interface SignReqFinalizer {
 	[key: string]: (data: unknown) => void;
 }
@@ -370,6 +386,40 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 const accessReqs: AccessRequestType[] = [];
 
 const accessReqFinalizers: Record<string, (data: RequestResponse) => void> = {};
+
+// Closing an approval popup without choosing counts as a denial, so the dApp gets an
+// answer and the request does not stay queued. Requests already confirmed (in flight)
+// are left to finish and report their real result.
+chrome.windows.onRemoved.addListener((windowId) => {
+	const popupIndex = allPopupIds.indexOf(windowId);
+	if (popupIndex !== -1) allPopupIds.splice(popupIndex, 1);
+
+	for (const [index, req] of [...accessReqs.entries()].reverse()) {
+		if (req.windowId === windowId && !inFlightRequestIds.has(req.id)) {
+			accessReqFinalizers[req.id]?.({ error: 'User rejected the access request' });
+			delete accessReqFinalizers[req.id];
+			accessReqs.splice(index, 1);
+		}
+	}
+
+	for (let i = signReqs.length - 1; i >= 0; i--) {
+		const req = signReqs[i];
+		if (req.windowId === windowId && !inFlightRequestIds.has(req.id)) {
+			signReqFinalizers[req.id]?.({ error: 'Sign request denied by user' });
+			delete signReqFinalizers[req.id];
+			signReqs.splice(i, 1);
+		}
+	}
+
+	for (const requests of Object.values(savedRequests)) {
+		for (const [id, req] of Object.entries(requests)) {
+			if (req.windowId === windowId && !inFlightRequestIds.has(id)) {
+				req.finalizer?.({ error: 'Request denied by user' });
+				delete requests[id];
+			}
+		}
+	}
+});
 
 async function requestAccess(
 	request: { permissions?: { type: PermissionType }[] },
@@ -545,6 +595,7 @@ async function processRequest(
 				accessReqFinalizers[id]?.(data);
 				delete accessReqFinalizers[id];
 				accessReqs.splice(accessReqs.indexOf(req), 1);
+				inFlightRequestIds.delete(id);
 
 				chrome.windows.remove(req.windowId);
 			};
@@ -553,6 +604,8 @@ async function processRequest(
 				finalize({ error: 'User rejected the access request' });
 				return sendResponse({ data: true });
 			}
+
+			inFlightRequestIds.add(id);
 
 			try {
 				const currentWalletKey = await getActiveWalletKey();
@@ -1025,6 +1078,7 @@ async function processRequest(
 				// eslint-disable-next-line no-inner-declarations
 				function finalize(data: unknown) {
 					signReqFinalizers[reqId](data);
+					inFlightRequestIds.delete(reqId);
 					if (signReq) {
 						signReqs.splice(signReqs.indexOf(signReq), 1);
 						delete signReqFinalizers[reqId];
@@ -1036,6 +1090,7 @@ async function processRequest(
 					finalize({ error: 'Sign request denied by user' });
 					sendResponse({ data: true });
 				} else {
+					inFlightRequestIds.add(reqId);
 					const { message, secure } = signReq;
 
 					try {
