@@ -826,19 +826,21 @@ async function processRequest(
 		}
 
 		case 'IONIC_SWAP': {
+			// Validated before the asset lookup, so a bad amount gets its own error instead of
+			// being reported as an asset-fetch failure.
+			if (
+				!isValidAmount(request.destinationAssetAmount) ||
+				!isValidAmount(request.currentAssetAmount)
+			) {
+				return sendResponse({ error: 'Invalid asset amounts' });
+			}
+
 			try {
 				const destinationAsset = await getAsset(request.destinationAssetID);
 				const currentAsset = await getAsset(request.currentAssetID);
 
 				if (!destinationAsset || !currentAsset) {
 					throw new Error('One or both assets not found');
-				}
-
-				if (
-					!isValidAmount(request.destinationAssetAmount) ||
-					!isValidAmount(request.currentAssetAmount)
-				) {
-					throw new Error('Invalid asset amounts');
 				}
 
 				request.destinationAssetAmount = truncateToDecimals(
