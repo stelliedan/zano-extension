@@ -1,8 +1,7 @@
 import JSONbig from 'json-bigint';
-import { parseSecureMessageForSigning } from 'zano_web3/shared';
-import { installWalletOriginRewrite } from './firefoxOrigin';
 // @ts-expect-error - Disabling TS error while importing /shared submodule
 // due to global tsconfig "moduleResolution" prop is set to "node"
+import { parseSecureMessageForSigning } from 'zano_web3/shared';
 import {
 	MAX_SERVICE_ENTRIES,
 	MAX_SERVICE_ENTRY_FLAGS,
@@ -43,6 +42,7 @@ import {
 	updateAlias,
 	getAliasByAddress,
 } from './wallet';
+import { installWalletOriginRewrite } from './firefoxOrigin';
 import {
 	isExtensionFrontend,
 	isSecureOrigin,
