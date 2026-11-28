@@ -1,7 +1,8 @@
 import JSONbig from 'json-bigint';
+import { parseSecureMessageForSigning } from 'zano_web3/shared';
+import { installWalletOriginRewrite } from './firefoxOrigin';
 // @ts-expect-error - Disabling TS error while importing /shared submodule
 // due to global tsconfig "moduleResolution" prop is set to "node"
-import { parseSecureMessageForSigning } from 'zano_web3/shared';
 import {
 	MAX_SERVICE_ENTRIES,
 	MAX_SERVICE_ENTRY_FLAGS,
@@ -262,7 +263,9 @@ class PopupRequestsMethods {
 	}
 }
 
-chrome.windows.onBoundsChanged.addListener((window) => {
+// windows.onBoundsChanged is Chrome-only; on Firefox, calling it would throw and stop the
+// whole background script from loading, so popups are simply resizable there.
+chrome.windows.onBoundsChanged?.addListener((window) => {
 	if (
 		allPopupIds.includes(window.id as number) &&
 		window.width !== POPUP_WIDTH &&
@@ -274,6 +277,8 @@ chrome.windows.onBoundsChanged.addListener((window) => {
 		});
 	}
 });
+
+installWalletOriginRewrite();
 
 // eslint-disable-next-line no-undef
 chrome.runtime.onStartup.addListener(() => {
