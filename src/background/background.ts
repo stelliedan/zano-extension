@@ -1444,6 +1444,15 @@ async function processRequest(
 				});
 			}
 
+			// Refuse unknown assets before the approval popup, like transfers and swaps.
+			try {
+				if (!request.assetId || !(await getAsset(String(request.assetId)))) {
+					return sendResponse({ error: 'Unable to fetch asset data' });
+				}
+			} catch {
+				return sendResponse({ error: 'Unable to fetch asset data' });
+			}
+
 			PopupRequestsMethods.onRequestCreate('BURN_ASSET', request, sendResponse, {
 				method: 'FINALIZE_BURN_ASSET_REQUEST',
 				name: 'Burn asset',
