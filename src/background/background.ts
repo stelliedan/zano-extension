@@ -870,6 +870,13 @@ async function processRequest(
 		}
 
 		case 'TRANSFER': {
+			// No assetId means native ZANO. Set it explicitly so the consent screen's balance
+			// check and the final transfer use the same asset (an omitted ID matched no balance,
+			// showing "Insufficient balance" for a native transfer).
+			if (!request.assetId) {
+				request.assetId = ZANO_ID;
+			}
+
 			try {
 				const asset = await getAsset(request.assetId);
 				const walletData = await getWalletData();
