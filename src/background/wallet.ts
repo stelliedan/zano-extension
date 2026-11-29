@@ -932,7 +932,17 @@ export async function getAsset(assetId: string): Promise<IAsset | undefined> {
 	const assetRsp = await getAssetInfo(assetId);
 	const asset = assetRsp?.result?.asset_descriptor;
 
-	if (!asset) {
+	// For an unknown asset the wallet answers status NOT_FOUND together with a blank
+	// descriptor (empty ticker, decimal_point 0). Treat anything but a complete, OK answer
+	// as "not found", so no approval screen opens for an asset that does not exist.
+	const status = assetRsp?.result?.status;
+	if (
+		!asset ||
+		(status !== undefined && status !== 'OK') ||
+		typeof asset.ticker !== 'string' ||
+		!asset.ticker ||
+		typeof asset.decimal_point !== 'number'
+	) {
 		return undefined;
 	}
 

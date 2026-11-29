@@ -876,6 +876,12 @@ async function processRequest(
 				const { address } = walletData;
 				console.log('asset to transfer:', asset);
 
+				// No assetId means native ZANO. An assetId that the wallet does not know must
+				// not fall back to ZANO on the consent screen.
+				if (request.assetId && !asset) {
+					throw new Error('Asset not found');
+				}
+
 				request.asset = asset || (await getAsset(ZANO_ID));
 				request.sender = address || '';
 
@@ -1386,7 +1392,10 @@ async function processRequest(
 				if (!assetToAdd) throw new Error('Failed to fetch asset');
 				request.asset_name = assetToAdd.full_name;
 			} catch (error) {
-				return sendResponse({ error });
+				// An Error object does not survive messaging (it arrives as {}), so send its text.
+				return sendResponse({
+					error: error instanceof Error ? error.message : 'Failed to fetch asset',
+				});
 			}
 			PopupRequestsMethods.onRequestCreate(
 				'ASSETS_WHITELIST_ADD',
