@@ -4,9 +4,26 @@ import { PermissionType, RequestType, SendResponse } from '../../types';
 import { isExtensionFrontend, normalizeOrigin } from './utils';
 import { RequestResponse } from '../../types';
 
-export async function getPermissions(origin: string, address: string): Promise<PermissionType[]> {
-	const stored = await chrome.storage.local.get('permissions');
-	const map = stored.permissions || {};
+// Grants made from private (incognito) windows are kept apart from normal ones, so a site
+// approved privately is not approved in normal windows and the other way round. They are
+// cleared when the last private window closes, on browser start and on install/update.
+export const PERMISSIONS_STORAGE_KEY = 'permissions';
+export const PRIVATE_PERMISSIONS_STORAGE_KEY = 'privatePermissions';
+export type PermissionStoreKey =
+	| typeof PERMISSIONS_STORAGE_KEY
+	| typeof PRIVATE_PERMISSIONS_STORAGE_KEY;
+
+export function permissionStoreKeyFor(sender: chrome.runtime.MessageSender): PermissionStoreKey {
+	return sender.tab?.incognito ? PRIVATE_PERMISSIONS_STORAGE_KEY : PERMISSIONS_STORAGE_KEY;
+}
+
+export async function getPermissions(
+	origin: string,
+	address: string,
+	storeKey: PermissionStoreKey = PERMISSIONS_STORAGE_KEY,
+): Promise<PermissionType[]> {
+	const stored = await chrome.storage.local.get(storeKey);
+	const map = stored[storeKey] || {};
 
 	return (map?.[origin]?.[address] || []).map((p: { type: PermissionType }) => p.type);
 }
@@ -35,7 +52,7 @@ export async function permissionMiddleware(
 	const wallet = await getWalletData();
 	const { address } = wallet;
 
-	const perms = await getPermissions(origin, address);
+	const perms = await getPermissions(origin, address, permissionStoreKeyFor(sender));
 
 	const requiredPermissions: PermissionType[] = [
 		'general',

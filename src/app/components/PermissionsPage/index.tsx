@@ -82,6 +82,8 @@ const PermissionsPage = () => {
 		});
 
 		await savePermissions(updated);
+		// Grants made in private windows are stored separately; Disconnect All ends them too.
+		await chrome.storage.local.remove('privatePermissions');
 
 		setConfirmDisconnectAll(false);
 		setSelectedSite(null);

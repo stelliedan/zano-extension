@@ -42,13 +42,20 @@ import {
 	updateAlias,
 	getAliasByAddress,
 } from './wallet';
+import { installWalletOriginRewrite } from './firefoxOrigin';
 import {
 	isExtensionFrontend,
 	isSecureOrigin,
 	normalizeOrigin,
 	truncateToDecimals,
 } from '../app/utils/utils';
-import { getPermissions, hasPermission, permissionMiddleware } from '../app/utils/permission';
+import {
+	getPermissions,
+	hasPermission,
+	permissionMiddleware,
+	permissionStoreKeyFor,
+	PRIVATE_PERMISSIONS_STORAGE_KEY,
+} from '../app/utils/permission';
 import { RequestResponse } from '../types';
 
 const POPUP_HEIGHT = 630;
@@ -141,6 +148,18 @@ function getServiceEntriesError(value: unknown): string | null {
 	return null;
 }
 
+// Amounts from dApps must be a plain decimal number before an approval popup opens. An
+// object or other junk used to reach the approval screen and crash it (DecimalError).
+function isValidAmount(value: unknown, { allowZero = false } = {}): boolean {
+	if (typeof value === 'number') {
+		return Number.isFinite(value) && (allowZero ? value >= 0 : value > 0);
+	}
+	if (typeof value !== 'string') return false;
+	const text = value.trim();
+	if (!/^\d+(\.\d+)?$/.test(text)) return false;
+	return allowZero || Number(text) > 0;
+}
+
 async function getSpendBlockReason(): Promise<string | null> {
 	try {
 		const { isWatchOnly } = await getCurrentWalletFlags();
@@ -153,6 +172,10 @@ async function getSpendBlockReason(): Promise<string | null> {
 }
 
 const allPopupIds: number[] = [];
+
+// Requests the user has already confirmed and that are now executing. Closing their
+// popup must not report a denial, because the wallet call may still go through.
+const inFlightRequestIds = new Set<string>();
 class PopupRequestsMethods {
 	static async onRequestCreate(
 		requestType: SavedRequestType,
@@ -212,6 +235,7 @@ class PopupRequestsMethods {
 		function finalize(data: unknown) {
 			if (req.finalizer) req.finalizer(data);
 			delete savedRequests[requestType][reqId];
+			inFlightRequestIds.delete(reqId);
 			if (req.windowId) chrome.windows.remove(req.windowId);
 		}
 
@@ -220,6 +244,7 @@ class PopupRequestsMethods {
 				finalize({ error: 'Request denied by user' });
 				sendResponse({ data: true });
 			} else {
+				inFlightRequestIds.add(reqId);
 				try {
 					// Refresh the cached wallet key from the companion before comparing it.
 					await resolveActiveWallet();
@@ -262,7 +287,9 @@ class PopupRequestsMethods {
 	}
 }
 
-chrome.windows.onBoundsChanged.addListener((window) => {
+// windows.onBoundsChanged is Chrome-only; on Firefox, calling it would throw and stop the
+// whole background script from loading, so popups are simply resizable there.
+chrome.windows.onBoundsChanged?.addListener((window) => {
 	if (
 		allPopupIds.includes(window.id as number) &&
 		window.width !== POPUP_WIDTH &&
@@ -274,6 +301,8 @@ chrome.windows.onBoundsChanged.addListener((window) => {
 		});
 	}
 });
+
+installWalletOriginRewrite();
 
 // eslint-disable-next-line no-undef
 chrome.runtime.onStartup.addListener(() => {
@@ -322,9 +351,21 @@ async function recoverApiCredentials(): Promise<void> {
 }
 
 chrome.runtime.onStartup.addListener(() => {
+	chrome.storage.local.remove(PRIVATE_PERMISSIONS_STORAGE_KEY);
 	chrome.storage.local.remove('userData', () => {
 		console.log('State cleared on browser startup');
 	});
+});
+
+// Install, update and Firefox temporary-add-on reloads do not fire onStartup, so the saved
+// session (password and wallet credentials) survived them and the extension opened
+// unlocked. Clear it here too, so the wallet always asks for the password again.
+chrome.runtime.onInstalled.addListener(() => {
+	chrome.storage.local.remove(PRIVATE_PERMISSIONS_STORAGE_KEY);
+	chrome.storage.local.remove('userData', () => {
+		console.log('State cleared on install or update');
+	});
+	apiCredentials = { ...defaultCredentials };
 });
 
 interface SignReqFinalizer {
@@ -366,6 +407,47 @@ const accessReqs: AccessRequestType[] = [];
 
 const accessReqFinalizers: Record<string, (data: RequestResponse) => void> = {};
 
+// Closing an approval popup without choosing counts as a denial, so the dApp gets an
+// answer and the request does not stay queued. Requests already confirmed (in flight)
+// are left to finish and report their real result.
+chrome.windows.onRemoved.addListener((windowId) => {
+	// The private browsing session ends with its last window; its grants end with it.
+	chrome.windows.getAll().then((windows) => {
+		if (!windows.some((w) => w.incognito)) {
+			chrome.storage.local.remove(PRIVATE_PERMISSIONS_STORAGE_KEY);
+		}
+	});
+
+	const popupIndex = allPopupIds.indexOf(windowId);
+	if (popupIndex !== -1) allPopupIds.splice(popupIndex, 1);
+
+	for (const [index, req] of [...accessReqs.entries()].reverse()) {
+		if (req.windowId === windowId && !inFlightRequestIds.has(req.id)) {
+			accessReqFinalizers[req.id]?.({ error: 'User rejected the access request' });
+			delete accessReqFinalizers[req.id];
+			accessReqs.splice(index, 1);
+		}
+	}
+
+	for (let i = signReqs.length - 1; i >= 0; i--) {
+		const req = signReqs[i];
+		if (req.windowId === windowId && !inFlightRequestIds.has(req.id)) {
+			signReqFinalizers[req.id]?.({ error: 'Sign request denied by user' });
+			delete signReqFinalizers[req.id];
+			signReqs.splice(i, 1);
+		}
+	}
+
+	for (const requests of Object.values(savedRequests)) {
+		for (const [id, req] of Object.entries(requests)) {
+			if (req.windowId === windowId && !inFlightRequestIds.has(id)) {
+				req.finalizer?.({ error: 'Request denied by user' });
+				delete requests[id];
+			}
+		}
+	}
+});
+
 async function requestAccess(
 	request: { permissions?: { type: PermissionType }[] },
 	sender: chrome.runtime.MessageSender,
@@ -399,7 +481,8 @@ async function requestAccess(
 	const wallet = await getWalletData();
 	const { address } = wallet;
 
-	const existing = await getPermissions(origin, address);
+	const permissionStoreKey = permissionStoreKeyFor(sender);
+	const existing = await getPermissions(origin, address, permissionStoreKey);
 	const alreadyApproved = cleanPermissions.every((permission) =>
 		existing.includes(permission.type),
 	);
@@ -433,6 +516,7 @@ async function requestAccess(
 					permissions: cleanPermissions,
 					boundWalletKey,
 					boundAddress: address,
+					permissionStoreKey,
 				});
 			})
 			.catch((error) => {
@@ -503,10 +587,18 @@ async function processRequest(
 			break;
 
 		case 'PING_WALLET':
-			fetch(`http://localhost:${apiCredentials.port}/ping`)
-				.then((res) => res.json())
-				.then((_res) => sendResponse({ data: true }))
-				.catch((_err) => sendResponse({ data: false }));
+			// Health check through a protected, read-only RPC call, so it passes only when the
+			// wallet is reachable and accepts this extension's credentials (origin + signed
+			// token). Plain /ping reported failure against working wallets, and mw_get_wallets
+			// does not prove the credentials are valid.
+			fetchData('getaddress')
+				.then(async (res) => {
+					if (!res.ok) return false;
+					const body = await res.json();
+					return !body?.error && typeof body?.result?.address === 'string';
+				})
+				.catch(() => false)
+				.then((ok) => sendResponse({ data: ok }));
 			break;
 
 		case 'REQUEST_ACCESS': {
@@ -532,6 +624,7 @@ async function processRequest(
 				accessReqFinalizers[id]?.(data);
 				delete accessReqFinalizers[id];
 				accessReqs.splice(accessReqs.indexOf(req), 1);
+				inFlightRequestIds.delete(id);
 
 				chrome.windows.remove(req.windowId);
 			};
@@ -540,6 +633,8 @@ async function processRequest(
 				finalize({ error: 'User rejected the access request' });
 				return sendResponse({ data: true });
 			}
+
+			inFlightRequestIds.add(id);
 
 			try {
 				const currentWalletKey = await getActiveWalletKey();
@@ -560,8 +655,9 @@ async function processRequest(
 
 			const address = req.boundAddress;
 
-			const stored = await chrome.storage.local.get('permissions');
-			const map = stored.permissions || {};
+			const storeKey = req.permissionStoreKey;
+			const stored = await chrome.storage.local.get(storeKey);
+			const map = stored[storeKey] || {};
 			const origin = normalizeOrigin(req.origin);
 			const newPermissions = req.permissions || [];
 
@@ -580,7 +676,7 @@ async function processRequest(
 
 			map[origin][address] = merged;
 
-			await chrome.storage.local.set({ permissions: map });
+			await chrome.storage.local.set({ [storeKey]: map });
 
 			finalize({ success: true });
 			sendResponse({ success: true });
@@ -598,7 +694,9 @@ async function processRequest(
 				const addressResponse = await fetchData('getaddress');
 				const addressParsed = await addressResponse.json();
 				const address = addressParsed?.result?.address;
-				const permissions = address ? await getPermissions(origin, address) : [];
+				const permissions = address
+					? await getPermissions(origin, address, permissionStoreKeyFor(sender))
+					: [];
 
 				sendResponse({
 					data: permissions,
@@ -654,7 +752,11 @@ async function processRequest(
 				const origin = normalizeOrigin(sender.origin || new URL(sender.url!).origin);
 
 				const data = await getWalletData();
-				const perms = await getPermissions(origin, data.address);
+				const perms = await getPermissions(
+					origin,
+					data.address,
+					permissionStoreKeyFor(sender),
+				);
 
 				if (isFromExtensionFrontend) {
 					return sendResponse({ data });
@@ -724,16 +826,21 @@ async function processRequest(
 		}
 
 		case 'IONIC_SWAP': {
+			// Validated before the asset lookup, so a bad amount gets its own error instead of
+			// being reported as an asset-fetch failure.
+			if (
+				!isValidAmount(request.destinationAssetAmount) ||
+				!isValidAmount(request.currentAssetAmount)
+			) {
+				return sendResponse({ error: 'Invalid asset amounts' });
+			}
+
 			try {
 				const destinationAsset = await getAsset(request.destinationAssetID);
 				const currentAsset = await getAsset(request.currentAssetID);
 
 				if (!destinationAsset || !currentAsset) {
 					throw new Error('One or both assets not found');
-				}
-
-				if (!request.destinationAssetAmount || !request.currentAssetAmount) {
-					throw new Error('Invalid asset amounts');
 				}
 
 				request.destinationAssetAmount = truncateToDecimals(
@@ -763,11 +870,24 @@ async function processRequest(
 		}
 
 		case 'TRANSFER': {
+			// No assetId means native ZANO. Set it explicitly so the consent screen's balance
+			// check and the final transfer use the same asset (an omitted ID matched no balance,
+			// showing "Insufficient balance" for a native transfer).
+			if (!request.assetId) {
+				request.assetId = ZANO_ID;
+			}
+
 			try {
 				const asset = await getAsset(request.assetId);
 				const walletData = await getWalletData();
 				const { address } = walletData;
 				console.log('asset to transfer:', asset);
+
+				// No assetId means native ZANO. An assetId that the wallet does not know must
+				// not fall back to ZANO on the consent screen.
+				if (request.assetId && !asset) {
+					throw new Error('Asset not found');
+				}
 
 				request.asset = asset || (await getAsset(ZANO_ID));
 				request.sender = address || '';
@@ -778,8 +898,18 @@ async function processRequest(
 					? [{ address: request.destination, amount: request.amount }]
 					: request.destinations;
 
-				if (!Array.isArray(destinations) || destinations.length === 0) {
+				if (
+					!Array.isArray(destinations) ||
+					destinations.length === 0 ||
+					destinations.some(
+						(dest) => !dest || typeof dest.address !== 'string' || !dest.address.trim(),
+					)
+				) {
 					throw new Error('Invalid destination(s)');
+				}
+
+				if (destinations.some((dest) => !isValidAmount(dest.amount))) {
+					throw new Error('Invalid amount(s)');
 				}
 
 				const wrongDecimalPoint = destinations.some((dest) => {
@@ -1012,6 +1142,7 @@ async function processRequest(
 				// eslint-disable-next-line no-inner-declarations
 				function finalize(data: unknown) {
 					signReqFinalizers[reqId](data);
+					inFlightRequestIds.delete(reqId);
 					if (signReq) {
 						signReqs.splice(signReqs.indexOf(signReq), 1);
 						delete signReqFinalizers[reqId];
@@ -1023,6 +1154,7 @@ async function processRequest(
 					finalize({ error: 'Sign request denied by user' });
 					sendResponse({ data: true });
 				} else {
+					inFlightRequestIds.add(reqId);
 					const { message, secure } = signReq;
 
 					try {
@@ -1267,7 +1399,10 @@ async function processRequest(
 				if (!assetToAdd) throw new Error('Failed to fetch asset');
 				request.asset_name = assetToAdd.full_name;
 			} catch (error) {
-				return sendResponse({ error });
+				// An Error object does not survive messaging (it arrives as {}), so send its text.
+				return sendResponse({
+					error: error instanceof Error ? error.message : 'Failed to fetch asset',
+				});
 			}
 			PopupRequestsMethods.onRequestCreate(
 				'ASSETS_WHITELIST_ADD',
@@ -1293,6 +1428,19 @@ async function processRequest(
 			break;
 		}
 		case 'BURN_ASSET':
+			if (!isValidAmount(request.burnAmount)) {
+				return sendResponse({ error: 'burnAmount must be a positive decimal number' });
+			}
+
+			if (
+				request.nativeAmount !== undefined &&
+				!isValidAmount(request.nativeAmount, { allowZero: true })
+			) {
+				return sendResponse({
+					error: 'nativeAmount must be a string, a finite number, or undefined',
+				});
+			}
+
 			if (
 				request.nativeAmount !== undefined &&
 				typeof request.nativeAmount !== 'string' &&
@@ -1301,6 +1449,15 @@ async function processRequest(
 				return sendResponse({
 					error: 'nativeAmount must be a string, a finite number, or undefined',
 				});
+			}
+
+			// Refuse unknown assets before the approval popup, like transfers and swaps.
+			try {
+				if (!request.assetId || !(await getAsset(String(request.assetId)))) {
+					return sendResponse({ error: 'Unable to fetch asset data' });
+				}
+			} catch {
+				return sendResponse({ error: 'Unable to fetch asset data' });
 			}
 
 			PopupRequestsMethods.onRequestCreate('BURN_ASSET', request, sendResponse, {

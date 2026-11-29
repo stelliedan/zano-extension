@@ -37,16 +37,12 @@ module.exports = {
         ],
       },
       {
+        // Webpack 5 asset module instead of url-loader: with url-loader, SVGs referenced from
+        // CSS url() were emitted as a JS module ("export default ...") under a .svg name,
+        // which browsers can't render. Inline up to 32 KiB, as before.
         test: /\.svg$/,
-        use: [
-          {
-            loader: 'url-loader',
-            options: {
-              limit: 32768,
-              mimetype: 'image/svg+xml',
-            },
-          },
-        ],
+        type: 'asset',
+        parser: { dataUrlCondition: { maxSize: 32768 } },
       },
       {
         test: /\.(png|jpe?g|gif)$/i,

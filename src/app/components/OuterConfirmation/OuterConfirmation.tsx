@@ -27,6 +27,20 @@ import { ExpandableAssetId } from './ui/ExpandableAssetId/ExpandableAssetId';
 import { CopyableParam } from './ui/CopyableParam/CopyableParam';
 import { useRequestConfirmationScreen } from '../../hooks/useRequestConfirmationScreen';
 
+// Consent screens must show the exact amount being approved. Number#toLocaleString rounds to
+// three decimals, so 0.0000001 ZANO showed as 0 and sums of floats could drift.
+function formatExactAmount(value: Decimal.Value | undefined | null): string {
+	let amount: Decimal;
+	try {
+		amount = new Decimal(value ?? 0);
+	} catch {
+		return String(value ?? '');
+	}
+	const [intPart, fracPart] = amount.toFixed().split('.');
+	const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+	return fracPart ? `${grouped}.${fracPart}` : grouped;
+}
+
 interface ParamsType {
 	format?: ParamsTypeFormat;
 	key: string;
@@ -98,14 +112,15 @@ const OuterConfirmation = () => {
 		? Object.fromEntries((params as ParamsType[]).map((item) => [item.key, item.value]))
 		: {};
 
-	const totalAmount = Number(
+	const totalAmount = formatExactAmount(
 		isMultipleDestinations
 			? destinations.reduce(
-					(sum: number, dest: { amount: number }) => sum + Number(dest.amount),
-					0,
+					(sum: Decimal, dest: { amount: number | string }) =>
+						sum.plus(new Decimal(dest.amount || 0)),
+					new Decimal(0),
 				)
 			: transactionParams.Amount,
-	).toLocaleString();
+	);
 
 	const trackReachedBottom = useCallback(() => {
 		const container = scrollContainerRef.current;
@@ -626,7 +641,7 @@ const OuterConfirmation = () => {
 									>
 										{isTransferMethod
 											? totalAmount
-											: Number(sendingAmount).toLocaleString()}
+											: formatExactAmount(sendingAmount)}
 									</p>
 								</div>
 

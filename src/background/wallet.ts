@@ -474,6 +474,38 @@ const getMixin = async (): Promise<number> => {
 	return isAuditable ? WALLET_MIXIN.AUDITABLE : WALLET_MIXIN.DEFAULT;
 };
 
+// An asset's decimal point never changes, so successful lookups are cached for the
+// lifetime of the background script. Failed lookups are retried after a short delay.
+const assetDecimalsCache = new Map<string, number>();
+const assetDecimalsFailedAt = new Map<string, number>();
+const ASSET_DECIMALS_RETRY_MS = 30_000;
+
+async function resolveAssetDecimals(assetIds: string[]): Promise<void> {
+	const now = Date.now();
+	const missing = [...new Set(assetIds)].filter(
+		(id) =>
+			!assetDecimalsCache.has(id) &&
+			now - (assetDecimalsFailedAt.get(id) ?? 0) > ASSET_DECIMALS_RETRY_MS,
+	);
+
+	await Promise.all(
+		missing.map(async (id) => {
+			try {
+				// eslint-disable-next-line @typescript-eslint/no-use-before-define
+				const asset = await getAsset(id);
+				if (typeof asset?.decimal_point === 'number') {
+					assetDecimalsCache.set(id, asset.decimal_point);
+					assetDecimalsFailedAt.delete(id);
+					return;
+				}
+			} catch (error) {
+				console.error('Failed to look up asset decimals:', id, error);
+			}
+			assetDecimalsFailedAt.set(id, now);
+		}),
+	);
+}
+
 export const getWalletData = async () => {
 	const active = await resolveActiveWallet();
 	const isWatchOnly = !!active.wi?.is_watch_only;
@@ -505,17 +537,34 @@ export const getWalletData = async () => {
 			return 0;
 		});
 
-	function getAssetDecimalPoint(assetId: string): number | undefined {
-		return assets.find((asset) => asset.assetId === assetId)?.decimalPoint;
+	const txDataResponse = await fetchTxData();
+	const txData: TransactionRaw[] = txDataResponse.result.transfers;
+
+	// History can include assets that are not in the balance list yet (for example a token
+	// received before it was whitelisted). Look up their real decimal point instead of
+	// assuming ZANO's 12, which showed 5 tokens with 6 decimals as 0.000005.
+	const historyAssetIds = (txData || []).flatMap((tx) =>
+		(tx.subtransfers_by_pid instanceof Array ? tx.subtransfers_by_pid : []).flatMap((group) =>
+			group.subtransfers.map((transfer) => transfer.asset_id),
+		),
+	);
+	await resolveAssetDecimals(
+		historyAssetIds.filter((id) => !assets.some((asset) => asset.assetId === id)),
+	);
+
+	function getAssetDecimalPoint(assetId: string): number {
+		return (
+			assets.find((asset) => asset.assetId === assetId)?.decimalPoint ??
+			assetDecimalsCache.get(assetId) ??
+			// Lookup failed: fall back to ZANO's precision; retried on a later refresh.
+			12
+		);
 	}
 
 	const balance = removeZeros(
 		balanceParsed.result.balances.find((asset) => asset.asset_info.asset_id === ZANO_ASSET_ID)
 			?.total || '0',
 	);
-
-	const txDataResponse = await fetchTxData();
-	const txData: TransactionRaw[] = txDataResponse.result.transfers;
 
 	let transactions: Transaction[] = [];
 
@@ -531,7 +580,7 @@ export const getWalletData = async () => {
 					subtransfers: group.subtransfers.map((transfer) => ({
 						amount: removeZeros(
 							transfer.amount,
-							getAssetDecimalPoint(transfer.asset_id) || 12,
+							getAssetDecimalPoint(transfer.asset_id),
 						),
 						assetId: transfer.asset_id,
 						incoming: transfer.is_income,
@@ -543,7 +592,7 @@ export const getWalletData = async () => {
 					.map((transfer) => ({
 						amount: removeZeros(
 							transfer.amount,
-							getAssetDecimalPoint(transfer.asset_id) || 12,
+							getAssetDecimalPoint(transfer.asset_id),
 						),
 						assetId: transfer.asset_id,
 						incoming: transfer.is_income,
@@ -883,7 +932,17 @@ export async function getAsset(assetId: string): Promise<IAsset | undefined> {
 	const assetRsp = await getAssetInfo(assetId);
 	const asset = assetRsp?.result?.asset_descriptor;
 
-	if (!asset) {
+	// For an unknown asset the wallet answers status NOT_FOUND together with a blank
+	// descriptor (empty ticker, decimal_point 0). Treat anything but a complete, OK answer
+	// as "not found", so no approval screen opens for an asset that does not exist.
+	const status = assetRsp?.result?.status;
+	if (
+		!asset ||
+		(status !== undefined && status !== 'OK') ||
+		typeof asset.ticker !== 'string' ||
+		!asset.ticker ||
+		typeof asset.decimal_point !== 'number'
+	) {
 		return undefined;
 	}
 
