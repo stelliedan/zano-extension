@@ -8,7 +8,7 @@ name: Package release
 # exist in this repository, so a compromised push or action cannot reach users'
 # wallets. Uploading the attached zip stays a human step.
 #
-# The existing ci-security workflows exclude build/ and dist/, so the artifact
+# The security and CodeQL workflows exclude build/ and dist/, so the artifact
 # scan below is the only check that looks at the shipped bytes.
 
 on:
@@ -35,12 +35,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: npm
@@ -145,7 +145,7 @@ jobs:
           echo "sha256: \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
           unzip -Z1 "$name" | LC_ALL=C sort
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.zip.outputs.name }}
           path: ${{ steps.zip.outputs.name }}

@@ -1,17 +1,39 @@
 name: Security
 
+# Pattern guard only. Runs the repo's own scripts/security-guard.mjs with the
+# rules in security-guard.config.json. No third-party workflow, no secrets,
+# no network fetch at run time. Every action is pinned to a full commit SHA.
+#
+# The AI review job that used to come from PRavaga/ci-security was removed:
+# it ran Claude Code with shell access on PR checkouts, installed the CLI
+# unpinned, and reported scan failures as a passing check.
+
 on:
   pull_request:
     branches: [main]
-  release:
-    types: [published]
+  push:
+    branches: [main]
 
 permissions:
   contents: read
-  pull-requests: write
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  security:
-    uses: PRavaga/ci-security/.github/workflows/security.yml@v1.3.0
-    secrets:
-      CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
+  guard:
+    name: Pattern guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+      - name: Run guard
+        run: node scripts/security-guard.mjs

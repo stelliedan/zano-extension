@@ -1,4 +1,8 @@
 name: CodeQL
+
+# Inlined from PRavaga/ci-security@v1.3.0 (bc0d18c) so no outside repo
+# controls what runs here. Every action is pinned to a full commit SHA.
+
 on:
   pull_request:
     branches: [main]
@@ -6,10 +10,25 @@ on:
     branches: [main]
   schedule:
     - cron: "24 7 * * 1"
+
 permissions:
   contents: read
-  security-events: write
-  actions: read
+
 jobs:
-  codeql:
-    uses: PRavaga/ci-security/.github/workflows/codeql.yml@v1.3.0
+  analyze:
+    name: CodeQL analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@8aad20d150bbac5944a9f9d289da16a4b0d87c1e # v4.36.2
+        with:
+          languages: javascript-typescript
+      # JS/TS is interpreted, so no build step is needed.
+      - uses: github/codeql-action/analyze@8aad20d150bbac5944a9f9d289da16a4b0d87c1e # v4.36.2
