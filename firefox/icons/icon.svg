@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Original icon for the unofficial Firefox build. Contains no Zano logo or mark. -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#1E2430"/>
+  <rect x="24" y="38" width="80" height="58" rx="12" fill="none" stroke="#34D399" stroke-width="9"/>
+  <path d="M30 40 L82 24 Q90 22 92 30 L94 38" fill="none" stroke="#34D399" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="72" y="56" width="32" height="22" rx="8" fill="#1E2430" stroke="#34D399" stroke-width="7"/>
+  <circle cx="86" cy="67" r="4.5" fill="#34D399"/>
+</svg>
