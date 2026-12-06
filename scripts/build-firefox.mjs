@@ -14,7 +14,7 @@ const FIREFOX_NAME = 'Zano Companion for Firefox (Unofficial)';
 const FIREFOX_DESCRIPTION =
 	'Unofficial community Firefox port of Zano Companion. Not affiliated with or endorsed by Zano.';
 // Upstream version plus a fourth part for Firefox releases (1.3.5 -> 1.3.5.1, 1.3.5.2, ...).
-const FIREFOX_REVISION = 1;
+const FIREFOX_REVISION = 2;
 // Original icon (firefox/icons/icon.svg). The Zano logo is not used for the add-on icon: the
 // Zano media kit says not to alter the logo and to ask the team before non-standard use.
 const ICON_SIZES = [16, 32, 48, 64, 96, 128];

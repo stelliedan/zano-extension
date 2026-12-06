@@ -341,9 +341,19 @@ async function getUserData(): Promise<UserData> {
 	});
 }
 
-async function updateUserData(newData: Partial<UserData>): Promise<void> {
-	const currentData = await getUserData();
-	return setUserData({ ...currentData, ...newData });
+// userData holds independently updated fields (password, apiCredentials). Unlock saves the
+// password while the popup saves wallet credentials at the same moment; two unserialized
+// read-modify-write updates let the later one overwrite the earlier, dropping the password
+// and locking the extension again on the next open. Run updates one at a time.
+let userDataQueue: Promise<void> = Promise.resolve();
+
+function updateUserData(newData: Partial<UserData>): Promise<void> {
+	const run = userDataQueue.then(async () => {
+		const currentData = await getUserData();
+		await setUserData({ ...currentData, ...newData });
+	});
+	userDataQueue = run.catch(() => undefined);
+	return run;
 }
 
 async function recoverApiCredentials(): Promise<void> {
