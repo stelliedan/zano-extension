@@ -581,8 +581,8 @@ function App() {
 							updateLoading(dispatch as dispatchType, false);
 						}, 2000);
 
+						await setSessionPassword(password);
 						setLoggedIn(true);
-						setSessionPassword(password);
 						const getConnectDataResult = await ConnectKeyUtils.getConnectData(password);
 
 						if (!getConnectDataResult.success) {
