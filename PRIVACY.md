@@ -1,6 +1,6 @@
 # Privacy
 
-Zano Companion for Firefox (Unofficial) collects no personal data and has no analytics.
+Zano Companion (Unofficial) collects no personal data and has no analytics.
 
 - Wallet data (addresses, balances, transactions, signatures) is exchanged only with the Zano desktop wallet on your own computer (`localhost`).
 - Extension settings and connected-site permissions are stored locally in Firefox storage.

@@ -1,4 +1,4 @@
-# Zano Companion for Firefox (Unofficial)
+# Zano Companion (Unofficial)
 
 An unofficial, community-maintained Firefox port of [Zano Companion](https://github.com/hyle-team/zano-extension), the browser extension that connects Zano dApps to your Zano desktop wallet.
 
