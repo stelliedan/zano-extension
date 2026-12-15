@@ -6,7 +6,7 @@ An unofficial, community-maintained Firefox port of [Zano Companion](https://git
 
 ## Install
 
-- **Firefox Add-ons (recommended):** coming soon on addons.mozilla.org. Signed by Mozilla, updates automatically.
+- **Firefox Add-ons (recommended):** [install from addons.mozilla.org](https://addons.mozilla.org/firefox/addon/zano-companion-unofficial/). Signed by Mozilla, updates automatically.
 - **Signed .xpi:** download from [Releases](https://github.com/stelliedan/zano-extension/releases) and open it in Firefox.
 
 Requirements: Firefox 128 or newer (desktop), and the [Zano desktop wallet](https://zano.org) running on the same computer.
